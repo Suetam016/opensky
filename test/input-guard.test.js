@@ -254,3 +254,77 @@ test("read delayed cursor samples again and recheck cancellation before acceptin
     /Mouse button/,
   );
 });
+
+const { quietPointer } = require("../app/input-guard");
+test("shared mouse allows motion while waiting but still honors intentional input", () => {
+  assert.equal(pointerMode("shared", "win32"), "shared");
+  assert.equal(pointerMode("shared", "darwin"), "sensitive");
+  const monitor = watchMovement("shared");
+  assert.equal(monitor(point(0)), false);
+  assert.equal(monitor(point(4000)), false);
+  assert.match(pauseReason(false, { typing: () => true }, {}), /Keyboard/);
+  assert.match(pauseReason(false, { mouseDown: () => true }, {}), /Mouse/);
+  assert.match(
+    pauseReason(false, { typing: () => false }, { isFocused: () => true }),
+    /focus/,
+  );
+});
+test("shared mouse requires a quiet window and never retries disputed movement", async () => {
+  let time = 0;
+  const wait = (ms) => (time += ms);
+  assert.deepEqual(
+    await quietPointer(
+      () => point(7),
+      () => {},
+      wait,
+      () => time,
+    ),
+    point(7),
+  );
+  assert.equal(time, 80);
+  await assert.rejects(
+    quietPointer(
+      () => point(time),
+      () => {},
+      wait,
+      () => time,
+    ),
+    /in use/,
+  );
+  await assert.rejects(
+    quietPointer(
+      () => point(7),
+      () => {},
+      () => (time += 200),
+      () => time,
+    ),
+    /in use/,
+  );
+  await assert.rejects(
+    quietPointer(
+      () => point(7),
+      () => {
+        throw Error("Cancelled");
+      },
+      wait,
+      () => time,
+    ),
+    /Cancelled/,
+  );
+  const screen = { dipToScreenPoint: () => point(10) };
+  assert.throws(
+    () =>
+      alignWindowsPointer(
+        point(10),
+        point(10),
+        screen,
+        assert.fail,
+        "shared",
+        () => point(11),
+      ),
+    /off target/,
+  );
+  alignWindowsPointer(point(10), point(9), screen, assert.fail, "shared", () =>
+    point(10),
+  );
+});

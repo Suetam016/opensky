@@ -60,6 +60,7 @@ const {
   pauseReason,
   alignWindowsPointer,
   settlePointer,
+  quietPointer,
 } = require("./input-guard");
 const { language, translate } = require("./i18n");
 let locale = "en";
@@ -453,6 +454,7 @@ async function act(steps, localOnly = false) {
   const token = epoch;
   const bounds = driver.hypr ? await driver.monitor() : primary().bounds;
   const mode = pointerMode(config.pointerMode);
+  const shared = mode === "shared";
   let last = await cursor(),
     result = "";
   const check = async () => {
@@ -471,6 +473,10 @@ async function act(steps, localOnly = false) {
     if (token !== epoch) throw Error("Cancelled");
     const pointerInput = a.includes("click") || a === "scroll";
     let observed;
+    let quiet;
+    const deadline = performance.now() + 300;
+    if (shared && (pointerInput || a === "move"))
+      quiet = await quietPointer(driver.physicalCursor, check, delay);
     if (!["label", "line", "box", "open", "record"].includes(a))
       observed = await check();
     status(a.replaceAll("_", " ") + "…");
@@ -525,9 +531,18 @@ async function act(steps, localOnly = false) {
           Math.min(bounds.height - 1, Math.round((s.y * bounds.height) / 1000)),
       };
       const start = last;
-      const frames = config.slow ? 16 : 1;
+      const frames = config.slow && !shared ? 16 : 1;
       for (let i = 1; i <= frames; i++) {
         await check();
+        if (shared) {
+          const pos = driver.physicalCursor();
+          if (
+            performance.now() > deadline ||
+            pos.x !== quiet.x ||
+            pos.y !== quiet.y
+          )
+            throw Error("Paused - Mouse in use; please retry");
+        }
         last = {
           x: Math.round(start.x + ((p.x - start.x) * i) / frames),
           y: Math.round(start.y + ((p.y - start.y) * i) / frames),
@@ -557,6 +572,8 @@ async function act(steps, localOnly = false) {
           delay,
         );
         observed = await check();
+        if (shared && performance.now() > deadline)
+          throw Error("Paused - Pointer check timed out");
         alignWindowsPointer(
           last,
           observed,
