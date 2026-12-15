@@ -22,6 +22,7 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
+const { trackForeground } = require("./foreground");
 const {
   languageCatalog,
   languageCode,
@@ -411,6 +412,7 @@ function mark(s) {
   overlay.webContents.send("mark", s);
   clearTimeout(clearMarks);
   clearMarks = setTimeout(() => {
+    if (overlay.isDestroyed()) return;
     overlay.hide();
     overlay.webContents.send("clear");
   }, 7000);
@@ -889,9 +891,9 @@ else
     visibility = new Visibility(bar);
     position(94);
     if (process.platform === "win32")
-      setInterval(() => {
-        if (!bar.isFocused()) previous = driver.active();
-      }, 200).unref();
+      trackForeground(app, bar, () => {
+        previous = driver.active();
+      });
     const toggle = () => {
       if (bar.isFocused()) {
         stop();
@@ -931,14 +933,17 @@ else
       position(bar.getBounds().height),
     );
     bar.once("ready-to-show", show);
-    bar.on("closed", () => {
-      disarm();
-      clearTimeout(clearMarks);
-      live?.close();
-      auth?.close();
-      app.quit();
+    bar.once("closed", () => {
+      if (!quitting) app.quit();
     });
   });
+let quitting = false;
+app.on("before-quit", () => {
+  quitting = true;
+  disarm();
+  clearTimeout(clearMarks);
+  clearTimeout(idleTimer);
+});
 app.on("will-quit", () => {
   live?.close();
   auth?.close();
