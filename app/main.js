@@ -19,7 +19,9 @@ const {
 } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
+const { trackForeground } = require("./foreground");
+const { windowsExecutable } = require("./windows");
 const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
@@ -54,7 +56,11 @@ const {
   pointerMode,
   movedDuringAction,
   watchMovement,
+  releaseWindowsBar,
+  pauseReason,
   alignWindowsPointer,
+  settlePointer,
+  quietPointer,
 } = require("./input-guard");
 const { language, translate } = require("./i18n");
 let locale = "en";
@@ -263,6 +269,8 @@ async function release() {
     bar.showInactive();
     return;
   }
+  if (process.platform === "win32")
+    return releaseWindowsBar(bar, driver, previous);
   bar.blur();
   if (previous) driver.focus?.(previous);
 }
@@ -355,9 +363,10 @@ function arm() {
       }
       if (id !== monitor) return;
       if (bar.isDestroyed()) return disarm();
-      if (moved(current) || driver.typing() || bar.isFocused()) {
+      const reason = pauseReason(moved(current), driver, bar);
+      if (reason) {
         live?.interrupt();
-        finish("Paused · You took control");
+        finish(reason);
       }
     },
     driver.hypr ? 140 : 45,
@@ -411,6 +420,7 @@ function mark(s) {
   overlay.webContents.send("mark", s);
   clearTimeout(clearMarks);
   clearMarks = setTimeout(() => {
+    if (overlay.isDestroyed()) return;
     overlay.hide();
     overlay.webContents.send("clear");
   }, 7000);
@@ -426,7 +436,7 @@ async function openProgram(name) {
   if (mac) await promisify(execFile)("/usr/bin/open", ["-a", target]);
   else if (target.endsWith(".exe"))
     await new Promise((resolve, reject) => {
-      const child = require("node:child_process").spawn(target, [], {
+      const child = spawn(windowsExecutable(target), [], {
         detached: true,
         stdio: "ignore",
       });
@@ -444,17 +454,18 @@ async function act(steps, localOnly = false) {
   const token = epoch;
   const bounds = driver.hypr ? await driver.monitor() : primary().bounds;
   const mode = pointerMode(config.pointerMode);
+  const shared = mode === "shared";
   let last = await cursor(),
     result = "";
   const check = async () => {
     const current = await cursor();
     if (token !== epoch) throw Error("Cancelled");
-    if (
-      movedDuringAction(mode, last, current) ||
-      bar.isFocused() ||
-      driver.typing()
-    )
-      throw Error("Paused · You took control");
+    const reason = pauseReason(
+      movedDuringAction(mode, last, current),
+      driver,
+      bar,
+    );
+    if (reason) throw Error(reason);
     return current;
   };
   for (const s of validate(steps)) {
@@ -462,6 +473,10 @@ async function act(steps, localOnly = false) {
     if (token !== epoch) throw Error("Cancelled");
     const pointerInput = a.includes("click") || a === "scroll";
     let observed;
+    let quiet;
+    const deadline = performance.now() + 300;
+    if (shared && (pointerInput || a === "move"))
+      quiet = await quietPointer(driver.physicalCursor, check, delay);
     if (!["label", "line", "box", "open", "record"].includes(a))
       observed = await check();
     status(a.replaceAll("_", " ") + "…");
@@ -516,9 +531,18 @@ async function act(steps, localOnly = false) {
           Math.min(bounds.height - 1, Math.round((s.y * bounds.height) / 1000)),
       };
       const start = last;
-      const frames = config.slow ? 16 : 1;
+      const frames = config.slow && !shared ? 16 : 1;
       for (let i = 1; i <= frames; i++) {
         await check();
+        if (shared) {
+          const pos = driver.physicalCursor();
+          if (
+            performance.now() > deadline ||
+            pos.x !== quiet.x ||
+            pos.y !== quiet.y
+          )
+            throw Error("Paused - Mouse in use; please retry");
+        }
         last = {
           x: Math.round(start.x + ((p.x - start.x) * i) / frames),
           y: Math.round(start.y + ((p.y - start.y) * i) / frames),
@@ -540,8 +564,25 @@ async function act(steps, localOnly = false) {
         await delay(35);
         observed = await check();
       }
-      if (process.platform === "win32")
-        alignWindowsPointer(last, observed, screen, driver.move, mode);
+      if (process.platform === "win32") {
+        await settlePointer(
+          screen.dipToScreenPoint(last),
+          driver.physicalCursor,
+          check,
+          delay,
+        );
+        observed = await check();
+        if (shared && performance.now() > deadline)
+          throw Error("Paused - Pointer check timed out");
+        alignWindowsPointer(
+          last,
+          observed,
+          screen,
+          driver.move,
+          mode,
+          driver.physicalCursor,
+        );
+      }
     }
     if (a.includes("click")) {
       await driver.click(
@@ -888,9 +929,9 @@ else
     visibility = new Visibility(bar);
     position(94);
     if (process.platform === "win32")
-      setInterval(() => {
-        if (!bar.isFocused()) previous = driver.active();
-      }, 200).unref();
+      trackForeground(app, bar, () => {
+        previous = driver.active();
+      });
     const toggle = () => {
       if (bar.isFocused()) {
         stop();
@@ -930,14 +971,17 @@ else
       position(bar.getBounds().height),
     );
     bar.once("ready-to-show", show);
-    bar.on("closed", () => {
-      disarm();
-      clearTimeout(clearMarks);
-      live?.close();
-      auth?.close();
-      app.quit();
+    bar.once("closed", () => {
+      if (!quitting) app.quit();
     });
   });
+let quitting = false;
+app.on("before-quit", () => {
+  quitting = true;
+  disarm();
+  clearTimeout(clearMarks);
+  clearTimeout(idleTimer);
+});
 app.on("will-quit", () => {
   live?.close();
   auth?.close();

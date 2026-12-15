@@ -1,6 +1,7 @@
 // Distances use the logical screen coordinates reported by the desktop.
-const limits = { sensitive: 5, standard: 10, controller: 16 };
+const limits = { sensitive: 5, standard: 10, controller: 16, shared: 10 };
 function pointerMode(value, platform = process.platform) {
+  if (value === "shared" && platform !== "win32") return "sensitive";
   if (typeof value === "string" && Object.hasOwn(limits, value)) return value;
   return platform === "win32" ? "standard" : "sensitive";
 }
@@ -17,6 +18,7 @@ function movedDuringAction(mode, expected, current) {
 // Compare before following, and cap both the per-sample and total allowance
 // so a long event-loop stall or a series of small moves can't hide a takeover.
 function watchMovement(mode) {
+  if (mode === "shared") return () => false;
   const limit = Math.max(6, limits[pointerMode(mode)]);
   let origin, anchor, previous;
   return (point, now = performance.now()) => {
@@ -44,18 +46,60 @@ function watchMovement(mode) {
 
 // Windows sends a click wherever the cursor is. Use the user's tolerance to
 // decide whether to retry a drifting pointer, never to accept a nearby click.
-function alignWindowsPointer(target, current, screen, move, mode) {
+// Use the same coordinate space as SetCursorPos. A round trip through
+// logical pixels can be lossy with fractional display scaling.
+function alignWindowsPointer(
+  target,
+  current,
+  screen,
+  move,
+  mode,
+  readPhysical,
+) {
   const atTarget = (p) => p.x === target.x && p.y === target.y;
-  if (atTarget(current)) return;
   const physical = screen.dipToScreenPoint(target);
+  const exact = (logical) =>
+    readPhysical ? distance(physical, readPhysical()) === 0 : atTarget(logical);
+  if (exact(current)) return;
+  if (mode === "shared")
+    throw Error("Paused - Pointer off target; please retry");
   move(physical);
   const observed = screen.getCursorScreenPoint();
-  if (atTarget(observed)) return;
+  if (exact(observed)) return;
   if (mode && !movedDuringAction(mode, target, observed)) {
     move(physical);
-    if (atTarget(screen.getCursorScreenPoint())) return;
+    if (exact(screen.getCursorScreenPoint())) return;
   }
   throw Error("Paused · The pointer moved off target");
+}
+
+async function settlePointer(
+  physical,
+  read,
+  check,
+  wait,
+  now = () => performance.now(),
+) {
+  const deadline = now() + 80;
+  for (let i = 0; i < 3 && distance(physical, read()) !== 0; i++) {
+    await wait(12);
+    await check();
+    if (now() > deadline) throw Error("Paused \u00b7 Pointer check timed out");
+  }
+}
+
+// A quiet interval before the only allowed move. Never chase a moving
+// cursor or replay a click after the user has taken over.
+async function quietPointer(read, check, wait, now = () => performance.now()) {
+  const start = now(),
+    origin = read();
+  for (let i = 0; i < 4; i++) {
+    await wait(20);
+    await check();
+    if (now() - start > 160 || distance(origin, read()) !== 0)
+      throw Error("Paused - Mouse in use; please retry");
+  }
+  return origin;
 }
 
 function windowsTyping(held) {
@@ -68,10 +112,32 @@ function windowsTyping(held) {
   return false;
 }
 
+// Only during the initial handoff. Later focus changes must still pause work.
+function releaseWindowsBar(bar, driver, previous) {
+  bar.blur();
+  if (previous) driver.focus(previous);
+  if (bar.isFocused() && bar.isVisible()) {
+    bar.hide();
+    bar.showInactive();
+  }
+}
+
+function pauseReason(moved, driver, bar) {
+  if (moved) return "Paused \u00b7 Pointer moved";
+  if (driver.mouseDown?.()) return "Paused \u00b7 Mouse button held";
+  if (driver.typing()) return "Paused \u00b7 Keyboard input detected";
+  if (bar.isFocused()) return "Paused \u00b7 Opensky bar has focus";
+  return null;
+}
+
 module.exports = {
+  releaseWindowsBar,
+  pauseReason,
   pointerMode,
   movedDuringAction,
   watchMovement,
   alignWindowsPointer,
+  settlePointer,
+  quietPointer,
   windowsTyping,
 };

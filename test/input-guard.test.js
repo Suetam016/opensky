@@ -142,3 +142,189 @@ test("Windows retries transient stick drift once and requires an exact final cur
     assert.deepEqual(moves, Array(attempts).fill(point(-1000, 600)));
   }
 });
+
+const { releaseWindowsBar, pauseReason } = require("../app/input-guard");
+
+test("release lingering Windows focus once and honor subsequent manual focus", () => {
+  let focused = true;
+  const calls = [];
+  const bar = {
+    blur: () => calls.push("blur"),
+    isFocused: () => focused,
+    isVisible: () => true,
+    hide: () => {
+      focused = false;
+      calls.push("hide");
+    },
+    showInactive: () => calls.push("inactive"),
+  };
+  const driver = { focus: (id) => calls.push(id), typing: () => false };
+  releaseWindowsBar(bar, driver, 42);
+  assert.deepEqual(calls, ["blur", 42, "hide", "inactive"]);
+  assert.equal(pauseReason(false, driver, bar), null);
+  focused = true;
+  assert.match(pauseReason(false, driver, bar), /focus/);
+  assert.equal(focused, true);
+});
+
+test("successful blur or a hidden bar never forces a redisplay", () => {
+  for (const focused of [true, false]) {
+    releaseWindowsBar(
+      {
+        blur() {},
+        isFocused: () => focused,
+        isVisible: () => !focused,
+        hide: assert.fail,
+        showInactive: assert.fail,
+      },
+      {},
+      null,
+    );
+  }
+});
+
+test("keyboard and pointer takeovers remain distinct from focus", () => {
+  const bar = { isFocused: () => false };
+  assert.match(pauseReason(false, { typing: () => true }, bar), /Keyboard/);
+  assert.match(pauseReason(true, { typing: () => false }, bar), /Pointer/);
+});
+
+const { settlePointer } = require("../app/input-guard");
+test("fractional DPI accepts the physical target even when DIP rounds differently", () => {
+  const screen = {
+    dipToScreenPoint: () => point(-625, 375),
+    getCursorScreenPoint: () => point(-499, 300),
+  };
+  alignWindowsPointer(
+    point(-500, 300),
+    point(-499, 300),
+    screen,
+    assert.fail,
+    "standard",
+    () => point(-625, 375),
+  );
+  assert.throws(
+    () =>
+      alignWindowsPointer(
+        point(-500, 300),
+        point(-500, 300),
+        screen,
+        () => {},
+        "standard",
+        () => point(-624, 375),
+      ),
+    /off target/,
+  );
+});
+test("read delayed cursor samples again and recheck cancellation before accepting", async () => {
+  let ticks = 0,
+    checks = 0;
+  await settlePointer(
+    point(10),
+    () => point(ticks < 2 ? 9 : 10),
+    () => checks++,
+    () => ticks++,
+    () => 0,
+  );
+  assert.equal(checks, 2);
+  await assert.rejects(
+    settlePointer(
+      point(10),
+      () => point(9),
+      () => {
+        throw Error("Cancelled");
+      },
+      () => {},
+    ),
+    /Cancelled/,
+  );
+  let time = 0;
+  await assert.rejects(
+    settlePointer(
+      point(10),
+      () => point(9),
+      () => {},
+      () => (time += 100),
+      () => time,
+    ),
+    /timed out/,
+  );
+  assert.match(
+    pauseReason(false, { mouseDown: () => true }, {}),
+    /Mouse button/,
+  );
+});
+
+const { quietPointer } = require("../app/input-guard");
+test("shared mouse allows motion while waiting but still honors intentional input", () => {
+  assert.equal(pointerMode("shared", "win32"), "shared");
+  assert.equal(pointerMode("shared", "darwin"), "sensitive");
+  const monitor = watchMovement("shared");
+  assert.equal(monitor(point(0)), false);
+  assert.equal(monitor(point(4000)), false);
+  assert.match(pauseReason(false, { typing: () => true }, {}), /Keyboard/);
+  assert.match(pauseReason(false, { mouseDown: () => true }, {}), /Mouse/);
+  assert.match(
+    pauseReason(false, { typing: () => false }, { isFocused: () => true }),
+    /focus/,
+  );
+});
+test("shared mouse requires a quiet window and never retries disputed movement", async () => {
+  let time = 0;
+  const wait = (ms) => (time += ms);
+  assert.deepEqual(
+    await quietPointer(
+      () => point(7),
+      () => {},
+      wait,
+      () => time,
+    ),
+    point(7),
+  );
+  assert.equal(time, 80);
+  await assert.rejects(
+    quietPointer(
+      () => point(time),
+      () => {},
+      wait,
+      () => time,
+    ),
+    /in use/,
+  );
+  await assert.rejects(
+    quietPointer(
+      () => point(7),
+      () => {},
+      () => (time += 200),
+      () => time,
+    ),
+    /in use/,
+  );
+  await assert.rejects(
+    quietPointer(
+      () => point(7),
+      () => {
+        throw Error("Cancelled");
+      },
+      wait,
+      () => time,
+    ),
+    /Cancelled/,
+  );
+  const screen = { dipToScreenPoint: () => point(10) };
+  assert.throws(
+    () =>
+      alignWindowsPointer(
+        point(10),
+        point(10),
+        screen,
+        assert.fail,
+        "shared",
+        () => point(11),
+      ),
+    /off target/,
+  );
+  alignWindowsPointer(point(10), point(9), screen, assert.fail, "shared", () =>
+    point(10),
+  );
+});

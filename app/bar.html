@@ -216,9 +216,15 @@
             <select id="pointerMode" aria-describedby="pointerHint">
               <option value="sensitive">Sensitive · 5 px</option>
               <option value="standard">Standard · 10 px</option>
+              <option id="sharedMouse" value="shared" hidden>
+                Shared mouse
+              </option>
               <option value="controller">Controller · 16 px</option>
             </select>
           </label>
+          <p id="sharedHint" hidden>
+            Move freely while waiting. Hold still for clicks. Esc stops Opensky.
+          </p>
           <p id="pointerHint">
             Choose Controller for stick drift. Larger movements still pause
             Opensky. Changes apply immediately.
