@@ -114,10 +114,20 @@ class LocalVision {
       if (audio) {
         this.arm();
         this.status("Transcribing locally…");
+        const heardAt = performance.now();
         text = await this.speech.transcript(audio, signal, pending);
         if (signal.aborted) return;
+        this.log?.("transcript", {
+          text,
+          language: this.language,
+          ms: Math.round(performance.now() - heardAt),
+        });
         if (!text) return this.done("Listening…");
         const step = this.shortcuts.match(text, this.language);
+        this.log?.("route", {
+          route: step ? "local" : "model",
+          step: step && { action: step.action, text: step.text },
+        });
         if (step) {
           const result = await this.act(validate([step]), true);
           if (signal.aborted) return;
@@ -178,7 +188,15 @@ class LocalVision {
             : { role: "user", content: prompt, images: [frame.split(",")[1]] },
         );
         this.status("Thinking locally…");
+        const thoughtAt = performance.now();
         const content = await this.complete(messages, !!target, signal);
+        this.log?.("model_reply", {
+          provider: this.provider,
+          model: this.model,
+          round: i,
+          ms: Math.round(performance.now() - thoughtAt),
+          chars: content.length,
+        });
         if (signal.aborted) return;
         if (target) {
           await this.act(marker(content, target));
@@ -196,6 +214,11 @@ class LocalVision {
         const { answer, steps } = reply ?? {};
         if (!Array.isArray(steps) || typeof answer !== "string")
           throw Error("Invalid model response.");
+        this.log?.("model_steps", {
+          round: i,
+          steps: steps.map((s) => s.action),
+          answer: answer || undefined,
+        });
         if (!steps.length) {
           this.history = [
             ...this.history,
@@ -213,6 +236,10 @@ class LocalVision {
       }
       throw Error("Paused after 20 steps. Ask to continue.");
     } catch (e) {
+      this.log?.("ask_error", {
+        message: e.message,
+        aborted: signal.aborted,
+      });
       if (!signal.aborted)
         this.fail(
           e.message === "fetch failed"

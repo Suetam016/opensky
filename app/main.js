@@ -63,6 +63,7 @@ const {
   quietPointer,
 } = require("./input-guard");
 const { language, translate } = require("./i18n");
+const { createUsageLog } = require("./usage-log");
 let locale = "en";
 const tr = (text) => translate(locale, text);
 let visibility;
@@ -130,10 +131,17 @@ let bar,
   clearMarks;
 let config = {},
   configPath,
-  shortcut;
+  shortcut,
+  usage;
+const logUsage = (event, fields) => usage?.log(event, fields);
 const ui = (name, data) =>
   !bar.isDestroyed() && bar.webContents.send("ui", name, data);
-const status = (text) => ui("status", text);
+let lastStatus = "";
+const status = (text) => {
+  if (text && text !== lastStatus) logUsage("status", { text });
+  lastStatus = text;
+  ui("status", text);
+};
 const primary = () => screen.getPrimaryDisplay();
 const apiKey = () => readKey(provider(), config, safeStorage);
 const permissionState = () =>
@@ -302,6 +310,7 @@ function cancel() {
   }
 }
 function stop(message = "") {
+  if (message) logUsage("stopped", { message });
   shortcuts.reset();
   clearTimeout(idleTimer);
   cancel();
@@ -320,6 +329,7 @@ function listeningTip() {
     : tr("Opensky · Listening");
 }
 function finish(message) {
+  logUsage("done", { message });
   visibility?.restore();
   tray?.setToolTip(voice ? listeningTip() : "Opensky");
   disarm();
@@ -365,6 +375,7 @@ function arm() {
       if (bar.isDestroyed()) return disarm();
       const reason = pauseReason(moved(current), driver, bar);
       if (reason) {
+        logUsage("paused", { reason, phase: "waiting" });
         live?.interrupt();
         finish(reason);
       }
@@ -449,6 +460,19 @@ async function openProgram(name) {
   else await shell.openExternal(target);
 }
 async function act(steps, localOnly = false) {
+  logUsage("act", {
+    localOnly,
+    steps: steps.map((s) => ({
+      action: s.action,
+      // App/shortcut names are useful; typed text is only measured.
+      text: s.action === "type" || s.action === "label" ? undefined : s.text,
+      textLength: s.text?.length,
+      x: s.x,
+      y: s.y,
+      dy: s.dy,
+      seconds: s.seconds,
+    })),
+  });
   disarm();
   if (!localOnly) shortcuts.reset();
   const token = epoch;
@@ -671,9 +695,11 @@ function connect() {
     cancel,
     shortcuts,
     act,
+    log: logUsage,
     done: finish,
     preview: () => visibility?.restore(),
     error: (message) => {
+      logUsage("error", { provider: mode, message });
       stop(message);
       if (
         mode === "chatgpt" &&
@@ -774,6 +800,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     throw e;
   }
   if (requested !== epoch) return;
+  const voiceStarted = performance.now();
   if (client.voiceReady) {
     watchEscape();
     ui("busy", true);
@@ -794,6 +821,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   await release();
   if (requested !== epoch) return;
   voice = true;
+  logUsage("voice_start", {
+    provider: provider(),
+    language: languageCode(config.language),
+    readyMs: Math.round(performance.now() - voiceStarted),
+  });
   ui("busy", false);
   tray.setToolTip(listeningTip());
   watchEscape();
@@ -832,6 +864,14 @@ ipcMain.on("warm", () => {
 ipcMain.on("command", async (_, input) => {
   if (!input.trim()) return;
   const step = shortcuts.match(input, config.language);
+  logUsage("command", {
+    source: "text",
+    input,
+    route: step ? "local" : configured() ? "model" : "setup",
+    step: step && { action: step.action, text: step.text },
+    provider: provider(),
+    language: languageCode(config.language),
+  });
   if (!step && !configured()) {
     ui("setup", input);
     return;
@@ -861,6 +901,7 @@ ipcMain.on("command", async (_, input) => {
       await client.ask(input).catch((e) => client.fail(e.message));
     }
   } catch (e) {
+    logUsage("command_error", { message: e.message });
     if (token === epoch) stop(e.message);
   }
 });
@@ -894,6 +935,9 @@ else
   app.whenReady().then(() => {
     locale = language(app.getPreferredSystemLanguages()[0] || app.getLocale());
     configPath = path.join(app.getPath("userData"), "preferences.json");
+    usage = createUsageLog({
+      file: path.join(app.getPath("userData"), "logs", "usage.jsonl"),
+    });
     if (fs.existsSync(configPath)) {
       try {
         const saved = JSON.parse(fs.readFileSync(configPath, "utf8"));
@@ -902,6 +946,13 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    logUsage("app_started", {
+      version: app.getVersion(),
+      platform: process.platform,
+      provider: provider(),
+      language: languageCode(config.language),
+      pointerMode: pointerMode(config.pointerMode),
+    });
     session.defaultSession.setDisplayMediaRequestHandler(
       async (req, callback) => {
         if (req.frame !== bar.webContents.mainFrame) return callback({});

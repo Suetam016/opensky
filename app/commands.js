@@ -47,6 +47,34 @@ function local(input, language, platform = process.platform) {
       (!open[2] && Object.hasOwn(programs, open[1])))
   )
     return { action: "open", text: open[1] };
+  // Portuguese "open <app>", exact match only (same rule as the phrasebook:
+  // never fuzzy-match a transcript). Whisper commonly hears the first-person
+  // "abro o chrome", which previously fell through to the model and did
+  // nothing. Accents are stripped for the lookup so "configurações" and
+  // "configuracoes" both work.
+  const ptApps = {
+    chrome: "chrome",
+    navegador: "browser",
+    calculadora: "calculator",
+    arquivos: "files",
+    configuracoes: "settings",
+    musica: "music",
+    camera: "camera",
+    notas: "notes",
+    bloco: "notepad",
+    calendario: "calendar",
+    email: "mail",
+    "e-mail": "mail",
+    spotify: "spotify",
+    slack: "slack",
+  };
+  const ptOpen =
+    /^(?:abra|abre|abro|abrir) (?:o |a |os |as )?([a-zà-ÿ-]+)$/.exec(text);
+  if (ptOpen) {
+    const name = ptOpen[1].normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    if (Object.hasOwn(ptApps, name))
+      return { action: "open", text: ptApps[name] };
+  }
   const step = shortcut(text, platform);
   if (step) return step;
   // Keep punctuation keys (press primary+.) intact.
