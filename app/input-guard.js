@@ -1,6 +1,7 @@
 // Distances use the logical screen coordinates reported by the desktop.
-const limits = { sensitive: 5, standard: 10, controller: 16 };
+const limits = { sensitive: 5, standard: 10, controller: 16, shared: 10 };
 function pointerMode(value, platform = process.platform) {
+  if (value === "shared" && platform !== "win32") return "sensitive";
   if (typeof value === "string" && Object.hasOwn(limits, value)) return value;
   return platform === "win32" ? "standard" : "sensitive";
 }
@@ -17,6 +18,7 @@ function movedDuringAction(mode, expected, current) {
 // Compare before following, and cap both the per-sample and total allowance
 // so a long event-loop stall or a series of small moves can't hide a takeover.
 function watchMovement(mode) {
+  if (mode === "shared") return () => false;
   const limit = Math.max(6, limits[pointerMode(mode)]);
   let origin, anchor, previous;
   return (point, now = performance.now()) => {
@@ -59,6 +61,8 @@ function alignWindowsPointer(
   const exact = (logical) =>
     readPhysical ? distance(physical, readPhysical()) === 0 : atTarget(logical);
   if (exact(current)) return;
+  if (mode === "shared")
+    throw Error("Paused · Pointer off target, please retry");
   move(physical);
   const observed = screen.getCursorScreenPoint();
   if (exact(observed)) return;
@@ -82,6 +86,20 @@ async function settlePointer(
     await check();
     if (now() > deadline) throw Error("Paused \u00b7 Pointer check timed out");
   }
+}
+
+// A quiet interval before the only allowed move. Never chase a moving
+// cursor or replay a click after the user has taken over.
+async function quietPointer(read, check, wait, now = () => performance.now()) {
+  const start = now(),
+    origin = read();
+  for (let i = 0; i < 4; i++) {
+    await wait(20);
+    await check();
+    if (now() - start > 160 || distance(origin, read()) !== 0)
+      throw Error("Paused · Mouse in use, please retry");
+  }
+  return origin;
 }
 
 function windowsTyping(held) {
@@ -120,5 +138,6 @@ module.exports = {
   watchMovement,
   alignWindowsPointer,
   settlePointer,
+  quietPointer,
   windowsTyping,
 };

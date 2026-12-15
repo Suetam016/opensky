@@ -638,7 +638,9 @@ async function openSettings(saved, reconnect = false) {
   $("command").hidden = $("identity").hidden = true;
   $("settings").hidden = false;
   $("shortcut").textContent = prefs.shortcut;
+  $("sharedMouse").hidden = prefs.platform !== "win32";
   $("pointerMode").value = prefs.pointerMode;
+  pointerHint();
   $("appVersion").textContent = "Opensky " + prefs.version;
   $("updateRow").hidden = !prefs.packaged;
   $("automaticUpdates").checked = prefs.automaticUpdates;
@@ -757,12 +759,22 @@ $("checkUpdates").onclick = async () => {
     warning(message(e));
   }
 };
+function pointerHint() {
+  const shared = $("pointerMode").value === "shared";
+  $("pointerMode").setAttribute(
+    "aria-describedby",
+    shared ? "sharedHint" : "pointerHint",
+  );
+  $("sharedHint").hidden = !shared;
+  $("pointerHint").hidden = shared;
+}
 $("pointerMode").onchange = async () => {
   const select = $("pointerMode");
   select.disabled = true;
   try {
     await sky.invoke("pointerMode", select.value);
     prefs.pointerMode = select.value;
+    pointerHint();
   } catch (e) {
     select.value = prefs.pointerMode;
     warning(message(e));
