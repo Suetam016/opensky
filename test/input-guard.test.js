@@ -188,3 +188,69 @@ test("keyboard and pointer takeovers remain distinct from focus", () => {
   assert.match(pauseReason(false, { typing: () => true }, bar), /Keyboard/);
   assert.match(pauseReason(true, { typing: () => false }, bar), /Pointer/);
 });
+
+const { settlePointer } = require("../app/input-guard");
+test("fractional DPI accepts the physical target even when DIP rounds differently", () => {
+  const screen = {
+    dipToScreenPoint: () => point(-625, 375),
+    getCursorScreenPoint: () => point(-499, 300),
+  };
+  alignWindowsPointer(
+    point(-500, 300),
+    point(-499, 300),
+    screen,
+    assert.fail,
+    "standard",
+    () => point(-625, 375),
+  );
+  assert.throws(
+    () =>
+      alignWindowsPointer(
+        point(-500, 300),
+        point(-500, 300),
+        screen,
+        () => {},
+        "standard",
+        () => point(-624, 375),
+      ),
+    /off target/,
+  );
+});
+test("read delayed cursor samples again and recheck cancellation before accepting", async () => {
+  let ticks = 0,
+    checks = 0;
+  await settlePointer(
+    point(10),
+    () => point(ticks < 2 ? 9 : 10),
+    () => checks++,
+    () => ticks++,
+    () => 0,
+  );
+  assert.equal(checks, 2);
+  await assert.rejects(
+    settlePointer(
+      point(10),
+      () => point(9),
+      () => {
+        throw Error("Cancelled");
+      },
+      () => {},
+    ),
+    /Cancelled/,
+  );
+  let time = 0;
+  await assert.rejects(
+    settlePointer(
+      point(10),
+      () => point(9),
+      () => {},
+      () => (time += 100),
+      () => time,
+    ),
+    /timed out/,
+  );
+  assert.match(
+    pauseReason(false, { mouseDown: () => true }, {}),
+    /Mouse button/,
+  );
+});
