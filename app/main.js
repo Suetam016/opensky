@@ -19,7 +19,8 @@ const {
 } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
+const { windowsExecutable } = require("./windows");
 const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
@@ -426,7 +427,7 @@ async function openProgram(name) {
   if (mac) await promisify(execFile)("/usr/bin/open", ["-a", target]);
   else if (target.endsWith(".exe"))
     await new Promise((resolve, reject) => {
-      const child = require("node:child_process").spawn(target, [], {
+      const child = spawn(windowsExecutable(target), [], {
         detached: true,
         stdio: "ignore",
       });
